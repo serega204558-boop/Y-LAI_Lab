@@ -5223,18 +5223,34 @@ def code_path(raw: str, folders: list[dict[str, str]], write: bool = False) -> P
     path = Path(str(raw or "").strip() or ".")
     path = (path if path.is_absolute() else Path(folders[0]["path"]) / path).resolve()
     def same_or_child(candidate: Path, granted: Path) -> bool:
-        # Windows may spell the same directory through its 8.3 alias (RUNNER~1 vs runneradmin).
-        # Path equality is textual there; compare filesystem identity for each existing ancestor instead.
-        current = candidate
-        while True:
-            try:
-                if os.path.samefile(current, granted):
+        # Compare existing ancestors by filesystem identity, then compare the remaining
+        # path components. This handles 8.3 aliases without treating the whole project
+        # root as a match for a deeper, not-yet-created read-only grant.
+        def chain(value: Path):
+            suffix = []
+            current = value
+            while True:
+                yield current, tuple(reversed(suffix))
+                if current.parent == current:
+                    break
+                suffix.append(current.name)
+                current = current.parent
+
+        candidate_chain = [(p, tail) for p, tail in chain(candidate) if p.exists()]
+        granted_chain = [(p, tail) for p, tail in chain(granted) if p.exists()]
+        for candidate_base, candidate_tail in candidate_chain:
+            for granted_base, granted_tail in granted_chain:
+                try:
+                    same_base = os.path.samefile(candidate_base, granted_base)
+                except OSError:
+                    continue
+                if same_base and len(candidate_tail) >= len(granted_tail) and \
+                        candidate_tail[:len(granted_tail)] == tuple(part.lower() for part in granted_tail):
                     return True
-            except OSError:
-                pass
-            if current.parent == current:
-                return False
-            current = current.parent
+                if same_base and len(candidate_tail) >= len(granted_tail) and \
+                        tuple(part.lower() for part in candidate_tail[:len(granted_tail)]) == tuple(part.lower() for part in granted_tail):
+                    return True
+        return False
 
     inside = [f for f in folders if same_or_child(path, Path(f["path"]))]
     if not inside:
