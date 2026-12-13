@@ -4771,6 +4771,23 @@ class SandboxTests(unittest.TestCase):
         self.assertNotEqual(self.run_(f'type "{self.readonly / "data.txt"}"')[0], 0)
         self.assertNotEqual(self.run_(f'type "{self.readonly / "nested" / "deep.txt"}"')[0], 0)
 
+    def test_recursive_read_grants_do_not_follow_junctions(self):
+        junction = self.readonly / "outside-link"
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(self.outside)],
+                                capture_output=True)
+        if result.returncode != 0:
+            self.skipTest("directory junctions unavailable")
+        self.addCleanup(os.rmdir, junction)
+
+        # Revoke and reapply the read grant after the junction exists, so the recursive
+        # ACL update must process the link without granting its external target.
+        sandbox.sync_grants(self.name, self.sid, {str(self.granted): "write", str(self.temp): "write"}, self.state)
+        sandbox.sync_grants(self.name, self.sid, {str(self.granted): "write", str(self.readonly): "read",
+                                                  str(self.temp): "write"}, self.state)
+        code, output = self.run_(f'type "{junction / "secret.txt"}"')
+        self.assertNotEqual(code, 0, output)
+        self.assertNotIn("secret", output.lower())
+
     def test_git_stays_read_only_and_its_acl_comes_back_exactly(self):
         (self.granted / ".git" / "hooks").mkdir(parents=True)
         (self.granted / ".git" / "config").write_bytes(b"[core]\n")
