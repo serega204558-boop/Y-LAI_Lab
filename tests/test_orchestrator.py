@@ -5153,7 +5153,9 @@ class RunCommandTests(unittest.TestCase):
         (skill / "hello.cmd").write_text("@echo hello from the skill\n", encoding="utf-8")
         (other / "secret.txt").write_text("not for commands\n", encoding="utf-8")
         run = orchestrator.command_runner(self.folders, self.request)
-        listing = run(f'dir /b "{skill}"', shell="cmd")
+        # cmd.exe's dir/cd path handling queries the volume root in an AppContainer.
+        # Enumerate only the granted folder via FOR; do not broaden access to C:\\.
+        listing = run(f'for %f in ("{skill / "*"}") do @echo %~nxf', shell="cmd")
         if listing != "EXIT 0\nhello.cmd":
             container = sandbox.container_name(self.request["session"])
             _, container_sid = sandbox.container_sid(container)
