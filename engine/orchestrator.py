@@ -3995,7 +3995,7 @@ WEB_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AgentOrchestrator/1.0"
 EXTRA_TOOLS = {
     "web_search": function_tool("web_search", "Search the web; returns titles, URLs and an excerpt of each page.",
                                 {"query": {"type": "string"}}, ["query"]),
-    "fetch_page": function_tool("fetch_page", "Fetch a public web page by http(s) URL and return its readable text.",
+    "fetch_page": function_tool("fetch_page", "Fetch a public web page at a public http(s) URL. Never use for local files, drive paths or file:// URLs; in Code, use the local file tools instead. Do not invent placeholder URLs.",
                                 {"url": {"type": "string"}}, ["url"]),
     "calculator": function_tool("calculator", "Evaluate an arithmetic expression: + - * / // % **, parentheses, pi, e, "
                                 "and sqrt, sin, cos, tan, asin, acos, atan, log, log10, log2, exp, floor, ceil, abs, round, min, max.",
@@ -4364,7 +4364,15 @@ def fetch_page(url: str, render: bool = False, refuse_thin: bool = False) -> str
     """The page's readable text. A thin page is rebuilt in the app's signed-in browser only with `render` (the answering
     model's own handler, see with_research): a delegated worker's handler leaves it off, so it never reaches the signed-in browser.
     refuse_thin (research mode): a thin page is refused instead, so a page whose text is built by scripts is skipped."""
-    text, kind = web_request(public_url(url))
+    raw_url = str(url or "").strip()
+    parts = urlsplit(raw_url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise WorkflowError(
+            "fetch_page reads public http(s) web pages only; it cannot read local files, drive paths or file:// URLs. "
+            "In Code, locate local files with list_files/search_files and open them with read_file (built-in Code) "
+            "or read (Pi). Do not retry fetch_page with another URL."
+        )
+    text, kind = web_request(public_url(raw_url))
     if kind not in ("text/html", "application/xhtml+xml") and not kind.startswith("text/") and kind not in ("application/json", "application/xml"):
         raise WorkflowError(f"not a text page ({kind})")
     if "html" in kind:
@@ -5365,14 +5373,33 @@ REPEAT_NOTE = ("\nNOTE: you ran this same command last time and it gave the same
 CALL_REPEATS, CALL_WARNINGS = 3, 3
 
 
+def repeat_key(tool: str, arguments: str, result: str) -> tuple[str, str, str]:
+    """The repeat signature. fetch_page is keyed by returned content, not URL: changing URLs to retrieve the same page
+    again does not make progress. Other tools keep their argument-sensitive signature."""
+    return (tool, "" if tool == "fetch_page" else str(arguments).strip(), str(result))
+
+
+def repeat_limits(tool: str) -> tuple[int, int]:
+    """(free identical results, warning repeats) before the call is stopped."""
+    return (1, 1) if tool == "fetch_page" else (CALL_REPEATS, CALL_WARNINGS)
+
+
 def repeat_warning(tool: str, times: int) -> str:
-    left = CALL_REPEATS + CALL_WARNINGS + 1 - times
+    free, warnings = repeat_limits(tool)
+    left = free + warnings + 1 - times
+    if tool == "fetch_page":
+        return (f"REPEATED PAGE RESULT: fetch_page has returned exactly the same page content {times} times, even if the URL differs. "
+                "Do not fetch this content again. Use the result already received, switch to a different relevant tool/source, "
+                "or finish. One more identical result ends your reply.")
     return (f"REPEATED CALL: you have now made this exact {tool} call {times} times in this reply and got the same result each "
             "time, so repeating it changes nothing. Stop repeating it: do something different, or write your answer now. "
             f"Making it {left} more time{'s' if left != 1 else ''} ends your reply.")
 
 
 def repeat_stop(name: str, tool: str) -> str:
+    if tool == "fetch_page":
+        return (f"{name} kept fetching identical page content after a warning, so the reply was stopped. "
+                "Use the page already retrieved; do not retry it under another URL.")
     return (f"{name} kept repeating the same {tool} call after {CALL_WARNINGS} warnings, so the reply was stopped. Try a new "
             "conversation or another model; a strongly quantized or merged model loops more")
 
@@ -5667,11 +5694,12 @@ def code_loop(config: dict[str, Any], role: str, system: str, messages: list[dic
                 result = f"ERROR: {exc}"
             if tandem:
                 tandem.observe(tool, _parsed_arguments(function.get("arguments") or "{}"), str(result))
-            key = (tool, str(function.get("arguments") or "").strip(), str(result))
+            key = repeat_key(tool, str(function.get("arguments") or ""), str(result))
             repeats[key] = repeats.get(key, 0) + 1
-            if repeats[key] > CALL_REPEATS + CALL_WARNINGS:
+            free, warnings = repeat_limits(tool)
+            if repeats[key] > free + warnings:
                 raise WorkflowError(repeat_stop(name, tool))
-            if repeats[key] > CALL_REPEATS:
+            if repeats[key] > free:
                 result = repeat_warning(tool, repeats[key])
                 if tandem:
                     tandem.flag(f"it kept repeating the same {tool} call")
@@ -7620,10 +7648,11 @@ def pi_lead_turn(config: dict[str, Any], folders: list[dict[str, str]], messages
                     since_todo = 0  # a steer: Pi delivers it after this reply's tool calls, before the next model call
                     notes.append(TODO_REMINDER)
                     outbox.put({"type": "steer", "message": TODO_REMINDER})
-                key = (tool, args, result)
+                key = repeat_key(tool, args, result)
                 repeats[key] = repeats.get(key, 0) + 1
-                if repeats[key] > CALL_REPEATS and not stopped:
-                    if repeats[key] > CALL_REPEATS + CALL_WARNINGS:
+                free, warnings = repeat_limits(tool)
+                if repeats[key] > free and not stopped:
+                    if repeats[key] > free + warnings:
                         stopped = repeat_stop(title, tool)
                     else:
                         note = repeat_warning(tool, repeats[key])
