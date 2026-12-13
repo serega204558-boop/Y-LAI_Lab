@@ -1,5 +1,6 @@
 """Tests for training.py (self-learning phase 3, the trainer contract). Fake sidecar scripts run with this Python: no GPU."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
