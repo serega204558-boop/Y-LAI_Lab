@@ -5223,9 +5223,19 @@ def code_path(raw: str, folders: list[dict[str, str]], write: bool = False) -> P
     path = Path(str(raw or "").strip() or ".")
     path = (path if path.is_absolute() else Path(folders[0]["path"]) / path).resolve()
     def same_or_child(candidate: Path, granted: Path) -> bool:
-        # Compare existing ancestors by filesystem identity, then compare the remaining
-        # path components. This handles 8.3 aliases without treating the whole project
-        # root as a match for a deeper, not-yet-created read-only grant.
+        # Fast lexical containment handles the normal case; resolve the grant first so
+        # dot segments and links cannot widen access.
+        granted = granted.resolve()
+        try:
+            candidate_text = os.path.normcase(os.path.abspath(str(candidate)))
+            granted_text = os.path.normcase(os.path.abspath(str(granted)))
+            if os.path.commonpath((candidate_text, granted_text)) == granted_text:
+                return True
+        except (OSError, ValueError):
+            pass
+
+        # Fallback for Windows 8.3 aliases (RUNNER~1 vs runneradmin): compare existing
+        # ancestors by filesystem identity, then compare only the remaining components.
         def chain(value: Path):
             suffix = []
             current = value
