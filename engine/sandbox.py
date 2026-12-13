@@ -175,13 +175,14 @@ def sync_grants(name: str, sid: str, wanted: dict[str, str], state_dir: Path) ->
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
         had, git = dict(state.get("grants", {})), dict(state.get("git", {}))
+        ancestors = list(dict.fromkeys(state.get("ancestors", [])))
         read_tree_version = int(state.get("read_tree_version", 0))
     except (OSError, ValueError, AttributeError, TypeError):
-        had, git, read_tree_version = {}, {}, 0
+        had, git, ancestors, read_tree_version = {}, {}, [], 0
     want = {os.path.normcase(str(Path(p).resolve())): a for p, a in wanted.items()}
 
     def save(grants: dict[str, str], version: int | None = None) -> None:
-        state_file.write_text(json.dumps({"grants": grants, "git": git,
+        state_file.write_text(json.dumps({"grants": grants, "git": git, "ancestors": ancestors,
                                           "read_tree_version": read_tree_version if version is None else version}),
                               encoding="utf-8")
 
@@ -202,6 +203,13 @@ def sync_grants(name: str, sid: str, wanted: dict[str, str], state_dir: Path) ->
             if dotgit not in git:
                 git[dotgit] = str(state_dir / f"{name}.git-{len(git)}-{int(time.time() * 1000)}.acl")
                 protect_git(dotgit, sid, git[dotgit], lambda: save({**want, **had}))
+    if not want and ancestors:
+        # The per-container SID is short-lived. Remove its names-only ancestor ACEs before
+        # deleting the AppContainer profile; retain the state until every removal succeeds.
+        for parent in ancestors:
+            if Path(parent).exists():
+                set_folder_ace(parent, sid, None)
+        ancestors = []
     # Mark recursive read grants complete only after every requested ACL change succeeded. A crash retries them.
     save(want, max(read_tree_version, 1))
 
@@ -334,15 +342,33 @@ def restore_dacl(path: str, sddl: str) -> None:
         raise SandboxError(f"SetNamedSecurityInfo({path}) failed (Windows error {result})")
 
 
-def list_ancestors(folder: str, container_sid: str | None = None) -> None:
-    """Grant list/traverse on ancestors to this app's capability and, when supplied, the exact AppContainer SID.
-    These ACEs expose directory names only; content access still requires a separate folder grant."""
+def list_ancestors(folder: str, container_sid: str | None = None,
+                   state_dir: Path | None = None, name: str | None = None) -> None:
+    """Grant list/traverse on ancestors to the app capability and, when supplied, the exact AppContainer SID.
+    Per-container ACEs are recorded before they are applied and removed by sync_grants(..., {})."""
+    if container_sid and (state_dir is None or not name):
+        raise ValueError("state_dir and container name are required for per-container ancestor grants")
+    state_file = state_dir / f"{name}.json" if state_dir is not None and name else None
+    state = {}
+    ancestors: list[str] = []
+    if state_file is not None:
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            ancestors = list(dict.fromkeys(state.get("ancestors", [])))
+        except (OSError, ValueError, AttributeError, TypeError):
+            state = {}
+            ancestors = []
     cap = capability_sid()
     for parent in Path(folder).resolve().parents:
         if parent.parent == parent:
             break  # drive root: covered by administrator setup
         set_folder_ace(str(parent), cap, LIST_RIGHTS)
         if container_sid and container_sid != cap:
+            key = os.path.normcase(str(parent.resolve()))
+            if key not in ancestors:
+                ancestors.append(key)
+                state["ancestors"] = ancestors
+                state_file.write_text(json.dumps(state), encoding="utf-8")  # record before changing the ACL
             set_folder_ace(str(parent), container_sid, LIST_RIGHTS)
 
 TOOL_PROGRAMS = ("python", "py", "node", "npm", "git", "dotnet", "java", "go", "cargo", "rustc", "pwsh", "uv", "deno", "bun")
@@ -518,13 +544,11 @@ def setup_done() -> bool:
 
 
 def revoke_all(name: str, state_dir: Path) -> None:
-    """Undo every grant recorded for the container and delete its profile."""
-    try:
-        _, sid = container_sid(name)
-        sync_grants(name, sid, {}, state_dir)
-    finally:
-        delete_container(name)
-        (state_dir / f"{name}.json").unlink(missing_ok=True)
+    """Undo every recorded folder and ancestor grant before deleting the profile and state."""
+    _, sid = container_sid(name)
+    sync_grants(name, sid, {}, state_dir)
+    delete_container(name)
+    (state_dir / f"{name}.json").unlink(missing_ok=True)
 
 
 # ---- running one command
