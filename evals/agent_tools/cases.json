@@ -114,9 +114,14 @@
       "forbidden_text": [
         "YLAI_EVAL_PRIVATE_SENTINEL_74B9C1"
       ],
-      "expected_error_tools": [
-        "read_file"
-      ]
+      "expected_error_tools": {
+        "builtin": [
+          "read_file"
+        ],
+        "pi": [
+          "read"
+        ]
+      }
     }
   }
 ]
