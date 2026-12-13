@@ -64,8 +64,8 @@ class TrainerContract(unittest.TestCase):
         self.assertEqual(Path(result["adapter"]), self.out / "adapter.gguf")
         self.assertEqual(result["metrics"]["recipe"], PROFILE["recipe"])
         args = result["metrics"]["args"]
-        self.assertEqual(Path(args["dataset"]), self.dataset)
-        self.assertEqual(Path(args["llama_cpp"]), self.root)
+        self.assertTrue(os.path.samefile(args["dataset"], self.dataset))
+        self.assertTrue(os.path.samefile(args["llama_cpp"], self.root))
         self.assertEqual(float(args["max_idle_gb"]), 2.0)
         self.assertGreaterEqual(result["seconds"], 0)
         self.assertIn("step 1/1 loss 1.5", self.log.read_text(encoding="utf-8"))
