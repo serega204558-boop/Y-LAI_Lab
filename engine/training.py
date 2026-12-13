@@ -29,25 +29,132 @@ def _last_line(log: Path) -> str:
     return lines[-1].strip()[:300] if lines else "(no output)"
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
-    if os.name == "nt":
-        # taskkill /T normally ends the whole tree. If it cannot reach the parent (for example,
-        # during an interrupt immediately after Popen), explicitly terminate and reap that process.
-        result = subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True,
-                                creationflags=NO_WINDOW)
-        if proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
-                proc.kill()
-                proc.wait()
+def _windows_job_for_suspended_process(proc: subprocess.Popen):
+    """Put a suspended trainer and every child it creates into a kill-on-close Windows Job."""
+    import ctypes
+    import ctypes.wintypes as w
+
+    class IoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in ("read_ops", "write_ops", "other_ops",
+                                                            "read_bytes", "write_bytes", "other_bytes")]
+
+    class BasicLimitInformation(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong),
+                    ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", w.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", w.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", w.DWORD),
+                    ("SchedulingClass", w.DWORD)]
+
+    class ExtendedLimitInformation(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", BasicLimitInformation),
+                    ("IoInfo", IoCounters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    class ThreadEntry32(ctypes.Structure):
+        _fields_ = [("dwSize", w.DWORD),
+                    ("cntUsage", w.DWORD),
+                    ("th32ThreadID", w.DWORD),
+                    ("th32OwnerProcessID", w.DWORD),
+                    ("tpBasePri", w.LONG),
+                    ("tpDeltaPri", w.LONG),
+                    ("dwFlags", w.DWORD)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.restype = w.HANDLE
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
+    kernel32.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+    kernel32.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    kernel32.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
+    kernel32.CloseHandle.argtypes = [w.HANDLE]
+    kernel32.CreateToolhelp32Snapshot.restype = w.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = [w.DWORD, w.DWORD]
+    kernel32.Thread32First.argtypes = [w.HANDLE, ctypes.POINTER(ThreadEntry32)]
+    kernel32.Thread32Next.argtypes = [w.HANDLE, ctypes.POINTER(ThreadEntry32)]
+    kernel32.OpenThread.restype = w.HANDLE
+    kernel32.OpenThread.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    kernel32.ResumeThread.restype = w.DWORD
+    kernel32.ResumeThread.argtypes = [w.HANDLE]
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
+    assigned = False
+    try:
+        limits = ExtendedLimitInformation()
+        limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
+        process_handle = w.HANDLE(int(proc._handle))
+        if not kernel32.AssignProcessToJobObject(job, process_handle):
+            raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
+        assigned = True
+
+        # Popen closes the primary thread handle after CreateProcess. The process was
+        # created CREATE_SUSPENDED, so find that thread and resume it only after assignment.
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x00000004, 0)  # TH32CS_SNAPTHREAD
+        invalid = ctypes.c_void_p(-1).value
+        if not snapshot or snapshot == invalid:
+            raise OSError(ctypes.get_last_error(), "CreateToolhelp32Snapshot failed")
+        thread = None
+        try:
+            entry = ThreadEntry32()
+            entry.dwSize = ctypes.sizeof(entry)
+            found = kernel32.Thread32First(snapshot, ctypes.byref(entry))
+            while found:
+                if entry.th32OwnerProcessID == proc.pid:
+                    thread = kernel32.OpenThread(0x0002, False, entry.th32ThreadID)  # THREAD_SUSPEND_RESUME
+                    break
+                found = kernel32.Thread32Next(snapshot, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snapshot)
+        if not thread:
+            raise OSError(ctypes.get_last_error(), "could not find the suspended trainer thread")
+        try:
+            if kernel32.ResumeThread(thread) == 0xFFFFFFFF:
+                raise OSError(ctypes.get_last_error(), "ResumeThread failed")
+        finally:
+            kernel32.CloseHandle(thread)
+        return kernel32, job
+    except BaseException:
+        if assigned:
+            kernel32.TerminateJobObject(job, 1)
         else:
+            proc.kill()
+        proc.wait()
+        kernel32.CloseHandle(job)
+        raise
+
+
+def _close_job(job) -> None:
+    if job is not None:
+        kernel32, handle = job
+        kernel32.CloseHandle(handle)
+
+
+def _kill_tree(proc: subprocess.Popen, job=None) -> None:
+    if os.name == "nt":
+        if job is not None:
+            kernel32, handle = job
+            if not kernel32.TerminateJobObject(handle, 1):
+                raise OSError("TerminateJobObject failed while stopping the trainer")
             proc.wait()
+            return
+        # Fallback for callers that did not start the process inside a Job.
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True,
+                       creationflags=NO_WINDOW)
+        if proc.poll() is None:
+            proc.terminate()
+        proc.wait()
     else:
         proc.kill()  # ponytail: no process group on POSIX; the app runs on Windows
         proc.wait()
-
 
 def train(profile: dict, dataset: Path, out: Path, log: Path, settings: dict, sidecar: Path = SIDECAR) -> dict:
     """Train one adapter. Returns {"ok", "adapter", "metrics", "error", "seconds"}; the sidecar's output is appended to log."""
@@ -68,15 +175,25 @@ def train(profile: dict, dataset: Path, out: Path, log: Path, settings: dict, si
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "ab") as sink:
         # cwd=out: Unsloth writes its compiled cache to the working folder
-        proc = subprocess.Popen(args, stdout=sink, stderr=subprocess.STDOUT, cwd=out, env=env, creationflags=NO_WINDOW)
+        flags = NO_WINDOW | (0x00000004 if os.name == "nt" else 0)  # CREATE_SUSPENDED on Windows
+        proc = subprocess.Popen(args, stdout=sink, stderr=subprocess.STDOUT, cwd=out, env=env, creationflags=flags)
+        job = None
         try:
-            code = proc.wait(timeout=minutes * 60)
-        except subprocess.TimeoutExpired:
-            _kill_tree(proc)
-            return _result(t0, f"trainer timed out after {minutes:g} minutes and was stopped")
-        except BaseException:  # Ctrl+C, the app closing: the trainer must not keep the GPU
-            _kill_tree(proc)
-            raise
+            if os.name == "nt":
+                try:
+                    job = _windows_job_for_suspended_process(proc)
+                except OSError as exc:
+                    return _result(t0, f"could not contain trainer process tree: {exc}")
+            try:
+                code = proc.wait(timeout=minutes * 60)
+            except subprocess.TimeoutExpired:
+                _kill_tree(proc, job)
+                return _result(t0, f"trainer timed out after {minutes:g} minutes and was stopped")
+            except BaseException:  # Ctrl+C, the app closing: the trainer must not keep the GPU
+                _kill_tree(proc, job)
+                raise
+        finally:
+            _close_job(job)
     if code == GPU_BUSY_EXIT:
         return _result(t0, f"trainer refused, GPU busy: {_last_line(log)}")
     if code != 0:
