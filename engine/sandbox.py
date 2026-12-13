@@ -196,8 +196,8 @@ def sync_grants(name: str, sid: str, wanted: dict[str, str], state_dir: Path) ->
                 _icacls(path, "/remove:g", f"*{sid}", * (["/T"] if access == "read" else []))
     for path, access in want.items():
         if had.get(path) != access or (access == "read" and read_tree_version < 1):
-            _icacls(path, "/grant", f"*{sid}:{WRITE_RIGHTS if access == "write" else READ_RIGHTS}",
-                    * (["/T"] if access == "read" else []))
+            rights = WRITE_RIGHTS if access == "write" else READ_RIGHTS
+            _icacls(path, "/grant", f"*{sid}:{rights}", *(["/T"] if access == "read" else []))
         for dotgit in find_git(path) if access == "write" else []:
             if dotgit not in git:
                 git[dotgit] = str(state_dir / f"{name}.git-{len(git)}-{int(time.time() * 1000)}.acl")
