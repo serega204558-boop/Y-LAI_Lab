@@ -167,39 +167,43 @@ def _icacls(*args: str) -> None:
 
 
 def sync_grants(name: str, sid: str, wanted: dict[str, str], state_dir: Path) -> None:
-    """Make the container's access exactly `wanted` ({folder: "write"|"read"}): grants it lacks are added (inheritable,
-    so the folder's tree follows), ones no longer wanted are removed. A write folder's .git stays read-only (protect_git).
-    Recorded in <state_dir>/<name>.json, so the next sync knows what to undo; the record is written before each change
-    (the union of old and new while changing), so a crash never leaves an unrecorded grant."""
+    """Make the container's access exactly `wanted` (`write` or `read`). Read grants are applied recursively so
+    existing nested folders and files are included; new children inherit from the root grant. Removed read grants are
+    removed recursively too. A write folder's .git stays read-only (protect_git). The state is recorded before changes."""
     state_dir.mkdir(parents=True, exist_ok=True)
     state_file = state_dir / f"{name}.json"
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
         had, git = dict(state.get("grants", {})), dict(state.get("git", {}))
-    except (OSError, ValueError, AttributeError):
-        had, git = {}, {}
+        read_tree_version = int(state.get("read_tree_version", 0))
+    except (OSError, ValueError, AttributeError, TypeError):
+        had, git, read_tree_version = {}, {}, 0
     want = {os.path.normcase(str(Path(p).resolve())): a for p, a in wanted.items()}
 
-    def save(grants: dict[str, str]) -> None:
-        state_file.write_text(json.dumps({"grants": grants, "git": git}), encoding="utf-8")
+    def save(grants: dict[str, str], version: int | None = None) -> None:
+        state_file.write_text(json.dumps({"grants": grants, "git": git,
+                                          "read_tree_version": read_tree_version if version is None else version}),
+                              encoding="utf-8")
 
-    save({**want, **had, **{p: "write" for p in want if want[p] == "write" or had.get(p) == "write"}})  # the widest, while changing
+    save({**want, **had, **{p: "write" for p in want if want[p] == "write" or had.get(p) == "write"}})
     for path, access in had.items():
         if want.get(path) != access:
             for dotgit in [g for g in git if Path(g).parent == Path(path)]:
                 restore_git(dotgit, git.pop(dotgit))
                 save({**want, **had})
             if Path(path).exists():
-                _icacls(path, "/remove:g", f"*{sid}")
+                # Remove any explicit per-child read ACEs we may have added on a prior recursive grant.
+                _icacls(path, "/remove:g", f"*{sid}", * (["/T"] if access == "read" else []))
     for path, access in want.items():
-        if had.get(path) != access:
-            _icacls(path, "/grant", f"*{sid}:{WRITE_RIGHTS if access == 'write' else READ_RIGHTS}")
+        if had.get(path) != access or (access == "read" and read_tree_version < 1):
+            _icacls(path, "/grant", f"*{sid}:{WRITE_RIGHTS if access == "write" else READ_RIGHTS}",
+                    * (["/T"] if access == "read" else []))
         for dotgit in find_git(path) if access == "write" else []:
             if dotgit not in git:
                 git[dotgit] = str(state_dir / f"{name}.git-{len(git)}-{int(time.time() * 1000)}.acl")
                 protect_git(dotgit, sid, git[dotgit], lambda: save({**want, **had}))
-    save(want)
-
+    # Mark recursive read grants complete only after every requested ACL change succeeded. A crash retries them.
+    save(want, max(read_tree_version, 1))
 
 GIT_SKIP = {"node_modules", ".venv", "venv", "__pycache__", "bin", "obj", "dist", "build", "target", ".tox", ".mypy_cache"}
 
