@@ -5143,14 +5143,22 @@ class RunCommandTests(unittest.TestCase):
         if listing != "EXIT 0\nhello.cmd":
             container = sandbox.container_name(self.request["session"])
             _, container_sid = sandbox.container_sid(container)
-            paths = [self.cfg.parent, self.cfg, self.cfg / "skills", skill, skill / "hello.cmd"]
+            paths = list(reversed(list(skill.parents))) + [skill, skill / "hello.cmd"]
             acl = []
             for path in paths:
+                if not path.exists():
+                    continue
                 result = subprocess.run(["icacls", str(path)], capture_output=True, text=True)
                 acl.append(f"{path} (rc={result.returncode}):\\n{result.stdout}{result.stderr}")
+            probes = []
+            for command in (f'dir /b "{self.cfg}"', f'dir /b "{self.cfg / "skills"}"',
+                            f'dir /b "{skill}"', f'type "{skill / "hello.cmd"}"',
+                            f'cd /d "{skill}" && cd'):
+                probes.append((command, run(command, shell="cmd")))
             state = self.cfg / "sb" / "grants" / f"{container}.json"
             state_text = state.read_text(encoding="utf-8") if state.is_file() else "(missing grant state)"
-            self.fail(f"{listing}\\ncontainer SID={container_sid}\\n{state_text}\\n" + "\\n".join(acl))
+            self.fail(f"{listing}\\ncontainer SID={container_sid}\\n{state_text}\\n"
+                      + "\\n".join(acl) + f"\\nPROBES: {probes!r}")
         self.assertEqual(run(f'"{skill / "hello.cmd"}"', shell="cmd"), "EXIT 0\nhello from the skill")
         for command in (f'echo x>"{skill / "new.txt"}"', f'echo x>>"{skill / "hello.cmd"}"', f'type "{other / "secret.txt"}"'):
             with self.subTest(command):
