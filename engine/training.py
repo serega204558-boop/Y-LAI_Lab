@@ -31,10 +31,22 @@ def _last_line(log: Path) -> str:
 
 def _kill_tree(proc: subprocess.Popen) -> None:
     if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, creationflags=NO_WINDOW)
+        # taskkill /T normally ends the whole tree. If it cannot reach the parent (for example,
+        # during an interrupt immediately after Popen), explicitly terminate and reap that process.
+        result = subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True,
+                                creationflags=NO_WINDOW)
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                proc.kill()
+                proc.wait()
+        else:
+            proc.wait()
     else:
         proc.kill()  # ponytail: no process group on POSIX; the app runs on Windows
-    proc.wait()
+        proc.wait()
 
 
 def train(profile: dict, dataset: Path, out: Path, log: Path, settings: dict, sidecar: Path = SIDECAR) -> dict:
