@@ -6648,7 +6648,9 @@ def command_runner(folders: list[dict[str, str]], request: dict[str, Any], read_
             sid = sandbox.container_sid(name)[1]
             sandbox.sync_grants(name, sid, grants, state)
             for folder in grants:
-                sandbox.list_ancestors(folder)  # for PowerShell; names only
+                # The capability SID supports the app's shell; the per-container SID must
+                # also traverse parents before it can reach a separately granted read-only folder.
+                sandbox.list_ancestors(folder, sid)
             # PowerShell needs the setup's drive roots, and reads HKCU\Environment as it starts
             synced.extend([sid, "powershell" if sandbox.setup_done() and not sandbox.environment_protected() else "cmd"])
         return synced[0]
