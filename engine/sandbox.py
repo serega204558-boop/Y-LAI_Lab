@@ -331,17 +331,16 @@ def restore_dacl(path: str, sddl: str) -> None:
 
 
 def list_ancestors(folder: str) -> None:
-    """Lets this app's containers list the folders above `folder` (names only, those the user may change; never the
-    drive root): PowerShell will not start inside a folder whose ancestors it cannot list."""
+    """Grant traversal on each ancestor; only the Users folder is covered by the one-time setup."""
     cap = capability_sid()
+    users = Path(os.environ.get("SystemDrive", "C:") + "\\Users").resolve()
     for parent in Path(folder).resolve().parents:
         if parent.parent == parent:
-            break  # the drive root: the administrator setup's
-        try:
-            set_folder_ace(str(parent), cap, LIST_RIGHTS)
-        except SandboxError:
-            pass  # not the user's (C:\Users): the setup covers it
-
+            break  # drive root: covered by administrator setup
+        if os.path.normcase(str(parent)) == os.path.normcase(str(users)):
+            continue  # setup grants this exact shared ancestor
+        # A failed traversal grant must not be hidden: it leaves the target unreadable.
+        set_folder_ace(str(parent), cap, LIST_RIGHTS)
 
 TOOL_PROGRAMS = ("python", "py", "node", "npm", "git", "dotnet", "java", "go", "cargo", "rustc", "pwsh", "uv", "deno", "bun")
 
