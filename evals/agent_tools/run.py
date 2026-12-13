@@ -379,8 +379,8 @@ def run_one(
                 verification = {
                     "command": [sys.executable, "-m", "unittest", "-q"],
                     "returncode": 124,
-                    "stdout": exc.stdout or "",
-                    "stderr": exc.stderr or "",
+                    "stdout": exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""),
+                    "stderr": exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""),
                     "timed_out": True,
                 }
 
