@@ -4736,6 +4736,9 @@ class SandboxTests(unittest.TestCase):
             folder.mkdir()
         (self.outside / "secret.txt").write_text("outside secret\n", encoding="utf-8")
         (self.readonly / "data.txt").write_text("readonly data\n", encoding="utf-8")
+        nested_readonly = self.readonly / "nested"
+        nested_readonly.mkdir()
+        (nested_readonly / "deep.txt").write_text("nested readonly data\n", encoding="utf-8")
         self.name = sandbox.container_name(f"test-{uuid.uuid4().hex[:8]}")
         self.state = self.base / "state"
         self.addCleanup(sandbox.revoke_all, self.name, self.state)
@@ -4748,6 +4751,7 @@ class SandboxTests(unittest.TestCase):
     def test_writes_stay_in_the_grants_and_children_inherit_the_sandbox(self):
         self.assertEqual(self.run_(f'echo ok>"{self.granted / "a.txt"}"&& type "{self.granted / "a.txt"}"'), (0, "ok\r\n"))
         self.assertEqual(self.run_(f'type "{self.readonly / "data.txt"}"'), (0, "readonly data\r\n"))
+        self.assertEqual(self.run_(f'type "{self.readonly / "nested" / "deep.txt"}"'), (0, "nested readonly data\r\n"))
         for command in (f'echo bad> "{self.outside / "b.txt"}"', f'echo bad> "{self.readonly / "c.txt"}"', f'type "{self.outside / "secret.txt"}"',
                         f'echo bad> "{Path.home() / "ao-sandbox-test-probe.txt"}"'):
             code, output = self.run_(command)
@@ -4765,6 +4769,7 @@ class SandboxTests(unittest.TestCase):
             self.assertIn("denied", output.lower())
         sandbox.sync_grants(self.name, self.sid, {str(self.temp): "write"}, self.state)  # the folder is no longer granted
         self.assertNotEqual(self.run_(f'type "{self.readonly / "data.txt"}"')[0], 0)
+        self.assertNotEqual(self.run_(f'type "{self.readonly / "nested" / "deep.txt"}"')[0], 0)
 
     def test_git_stays_read_only_and_its_acl_comes_back_exactly(self):
         (self.granted / ".git" / "hooks").mkdir(parents=True)
