@@ -72,8 +72,10 @@ class CodeToolRoutingTests(unittest.TestCase):
             {"url": {"type": "string"}},
             ["url"],
         )
-        with patch.object(orchestrator, "role_settings", lambda config, role: (client, {})), \\
-             patch.object(orchestrator, "emit", lambda event, **data: None):
+        with (
+            patch.object(orchestrator, "role_settings", lambda config, role: (client, {})),
+            patch.object(orchestrator, "emit", lambda event, **data: None),
+        ):
             with self.assertRaisesRegex(orchestrator.WorkflowError, "identical page content"):
                 orchestrator.code_loop(
                     {},
