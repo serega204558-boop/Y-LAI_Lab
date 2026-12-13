@@ -5222,7 +5222,21 @@ def code_path(raw: str, folders: list[dict[str, str]], write: bool = False) -> P
         raise WorkflowError("No folders are granted here, so there are no local files to open")
     path = Path(str(raw or "").strip() or ".")
     path = (path if path.is_absolute() else Path(folders[0]["path"]) / path).resolve()
-    inside = [f for f in folders if path == Path(f["path"]) or Path(f["path"]) in path.parents]
+    def same_or_child(candidate: Path, granted: Path) -> bool:
+        # Windows may spell the same directory through its 8.3 alias (RUNNER~1 vs runneradmin).
+        # Path equality is textual there; compare filesystem identity for each existing ancestor instead.
+        current = candidate
+        while True:
+            try:
+                if os.path.samefile(current, granted):
+                    return True
+            except OSError:
+                pass
+            if current.parent == current:
+                return False
+            current = current.parent
+
+    inside = [f for f in folders if same_or_child(path, Path(f["path"]))]
     if not inside:
         raise WorkflowError(f"Path is outside the granted folders: {raw}")
     parts = [p.lower() for p in path.parts]
