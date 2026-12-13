@@ -24,10 +24,11 @@ The repair case uses fixed input files for solo, delegated, and automatic-review
 
 ## Run locally
 
-Run from the repository root in PowerShell. Use the exact OpenAI-compatible base URL where Devstral is served. `--model auto` selects the first loaded model returned by `/models`; pin a specific ID with `--model <id>`.
+Run from the repository root in PowerShell. Use the exact OpenAI-compatible base URL where Devstral is served and set the exact Devstral model ID returned by that endpoint's `/models` response. The runner requires an explicit ID; it will not silently choose another loaded model.
 
 ```powershell
 $env:YLAI_EVAL_BASE_URL = "http://127.0.0.1:8080/v1"
+$env:YLAI_EVAL_MODEL = "EXACT_DEVSTRAL_MODEL_ID"
 # Only if the local endpoint requires a key:
 # $env:YLAI_EVAL_API_KEY = "..."
 py evals/agent_tools/run.py --list
