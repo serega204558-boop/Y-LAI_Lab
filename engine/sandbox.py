@@ -331,15 +331,13 @@ def restore_dacl(path: str, sddl: str) -> None:
 
 
 def list_ancestors(folder: str) -> None:
-    """Grant traversal on each ancestor; only the Users folder is covered by the one-time setup."""
+    """Grant traversal on each ancestor, including Users when setup has not already granted it."""
     cap = capability_sid()
-    users = Path(os.environ.get("SystemDrive", "C:") + "\\Users").resolve()
     for parent in Path(folder).resolve().parents:
         if parent.parent == parent:
             break  # drive root: covered by administrator setup
-        if os.path.normcase(str(parent)) == os.path.normcase(str(users)):
-            continue  # setup grants this exact shared ancestor
-        # A failed traversal grant must not be hidden: it leaves the target unreadable.
+        # If the administrator setup already granted this, SetFileSecurity is idempotent.
+        # Otherwise make the failure visible instead of silently leaving the AppContainer unable to traverse.
         set_folder_ace(str(parent), cap, LIST_RIGHTS)
 
 TOOL_PROGRAMS = ("python", "py", "node", "npm", "git", "dotnet", "java", "go", "cargo", "rustc", "pwsh", "uv", "deno", "bun")
