@@ -5124,7 +5124,18 @@ class RunCommandTests(unittest.TestCase):
         (skill / "hello.cmd").write_text("@echo hello from the skill\n", encoding="utf-8")
         (other / "secret.txt").write_text("not for commands\n", encoding="utf-8")
         run = orchestrator.command_runner(self.folders, self.request)
-        self.assertEqual(run(f'dir /b "{skill}"', shell="cmd"), "EXIT 0\nhello.cmd")
+        listing = run(f'dir /b "{skill}"', shell="cmd")
+        if listing != "EXIT 0\nhello.cmd":
+            container = sandbox.container_name(self.request["session"])
+            _, container_sid = sandbox.container_sid(container)
+            paths = [self.cfg.parent, self.cfg, self.cfg / "skills", skill, skill / "hello.cmd"]
+            acl = []
+            for path in paths:
+                result = subprocess.run(["icacls", str(path)], capture_output=True, text=True)
+                acl.append(f"{path} (rc={result.returncode}):\\n{result.stdout}{result.stderr}")
+            state = self.cfg / "sb" / "grants" / f"{container}.json"
+            state_text = state.read_text(encoding="utf-8") if state.is_file() else "(missing grant state)"
+            self.fail(f"{listing}\\ncontainer SID={container_sid}\\n{state_text}\\n" + "\\n".join(acl))
         self.assertEqual(run(f'"{skill / "hello.cmd"}"', shell="cmd"), "EXIT 0\nhello from the skill")
         for command in (f'echo x>"{skill / "new.txt"}"', f'echo x>>"{skill / "hello.cmd"}"', f'type "{other / "secret.txt"}"'):
             with self.subTest(command):
