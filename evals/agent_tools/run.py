@@ -428,7 +428,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--list", action="store_true", help="List test cases and exit.")
     parser.add_argument("--base-url", default=os.environ.get("YLAI_EVAL_BASE_URL", ""))
-    parser.add_argument("--model", default=os.environ.get("YLAI_EVAL_MODEL", "auto"))
+    parser.add_argument("--model", default=os.environ.get("YLAI_EVAL_MODEL", ""),
+                        help="Exact model ID from the endpoint's /models response; required to avoid silently testing another model.")
     parser.add_argument("--model-label", default=os.environ.get("YLAI_EVAL_MODEL_LABEL", "Devstral"))
     parser.add_argument("--api-key-env", default="YLAI_EVAL_API_KEY")
     parser.add_argument("--engine", choices=("builtin", "pi", "both"), default="builtin")
@@ -458,6 +459,9 @@ def main() -> int:
         return 2
     if not args.base_url:
         print("Set --base-url or YLAI_EVAL_BASE_URL to the local OpenAI-compatible /v1 endpoint.", file=sys.stderr)
+        return 2
+    if not args.model:
+        print("Set --model or YLAI_EVAL_MODEL to the exact Devstral model ID returned by /models. The harness will not guess the first loaded model.", file=sys.stderr)
         return 2
     if args.repeat < 1:
         print("--repeat must be at least 1.", file=sys.stderr)
