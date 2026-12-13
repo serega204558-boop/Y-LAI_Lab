@@ -334,15 +334,16 @@ def restore_dacl(path: str, sddl: str) -> None:
         raise SandboxError(f"SetNamedSecurityInfo({path}) failed (Windows error {result})")
 
 
-def list_ancestors(folder: str) -> None:
-    """Grant traversal on each ancestor, including Users when setup has not already granted it."""
+def list_ancestors(folder: str, container_sid: str | None = None) -> None:
+    """Grant list/traverse on ancestors to this app's capability and, when supplied, the exact AppContainer SID.
+    These ACEs expose directory names only; content access still requires a separate folder grant."""
     cap = capability_sid()
     for parent in Path(folder).resolve().parents:
         if parent.parent == parent:
             break  # drive root: covered by administrator setup
-        # If the administrator setup already granted this, SetFileSecurity is idempotent.
-        # Otherwise make the failure visible instead of silently leaving the AppContainer unable to traverse.
         set_folder_ace(str(parent), cap, LIST_RIGHTS)
+        if container_sid and container_sid != cap:
+            set_folder_ace(str(parent), container_sid, LIST_RIGHTS)
 
 TOOL_PROGRAMS = ("python", "py", "node", "npm", "git", "dotnet", "java", "go", "cargo", "rustc", "pwsh", "uv", "deno", "bun")
 
