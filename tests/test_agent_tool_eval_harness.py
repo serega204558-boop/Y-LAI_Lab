@@ -15,6 +15,7 @@ from evals.agent_tools.run import (
     score_run,
     snapshot,
     strategy_prompt,
+    build_parser,
 )
 
 
@@ -46,6 +47,10 @@ class AgentToolEvalHarnessTests(unittest.TestCase):
                 safe_write(root, str(root / "escape.txt"), "no")
             safe_write(root, "nested/ok.txt", "yes")
             self.assertEqual((root / "nested" / "ok.txt").read_text(encoding="utf-8"), "yes")
+
+    def test_model_id_must_be_explicit_instead_of_guessing_first_loaded_model(self):
+        args = build_parser().parse_args(["--base-url", "http://127.0.0.1:8080/v1"])
+        self.assertEqual(args.model, "")
 
     def test_strategy_conditions_are_explicit_and_distinct(self):
         prompt = "Fix the issue."
