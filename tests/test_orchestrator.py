@@ -4755,13 +4755,27 @@ class SandboxTests(unittest.TestCase):
         with patch.object(sandbox, "capability_sid", return_value=capability_sid), \
                 patch.object(sandbox, "set_folder_ace",
                              side_effect=lambda path, sid, rights: calls.append((Path(path), sid, rights))):
-            sandbox.list_ancestors(str(self.granted), container_sid)
+            sandbox.list_ancestors(str(self.granted), container_sid, self.state, self.name)
+        state = json.loads((self.state / f"{self.name}.json").read_text(encoding="utf-8"))
         parents = list(self.granted.resolve().parents)
         expected = [p for p in parents if p.parent != p]
         for parent in expected:
             self.assertIn((parent, capability_sid, sandbox.LIST_RIGHTS), calls)
             self.assertIn((parent, container_sid, sandbox.LIST_RIGHTS), calls)
         self.assertNotIn((Path(self.base.anchor), container_sid, sandbox.LIST_RIGHTS), calls)
+        self.assertIn(os.path.normcase(str(self.base)), state["ancestors"])
+
+    def test_sync_grants_revokes_per_container_ancestor_aces(self):
+        sandbox.list_ancestors(str(self.granted), self.sid, self.state, self.name)
+        state = json.loads((self.state / f"{self.name}.json").read_text(encoding="utf-8"))
+        self.assertIn(os.path.normcase(str(self.base)), state["ancestors"])
+        self.assertIn(f";;;{self.sid})", sandbox.get_dacl(str(self.base)))
+
+        sandbox.sync_grants(self.name, self.sid, {}, self.state)
+
+        state = json.loads((self.state / f"{self.name}.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["ancestors"], [])
+        self.assertNotIn(f";;;{self.sid})", sandbox.get_dacl(str(self.base)))
 
     def test_writes_stay_in_the_grants_and_children_inherit_the_sandbox(self):
         self.assertEqual(self.run_(f'echo ok>"{self.granted / "a.txt"}"&& type "{self.granted / "a.txt"}"'), (0, "ok\r\n"))
