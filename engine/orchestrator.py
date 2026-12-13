@@ -5245,9 +5245,6 @@ def code_path(raw: str, folders: list[dict[str, str]], write: bool = False) -> P
                 except OSError:
                     continue
                 if same_base and len(candidate_tail) >= len(granted_tail) and \
-                        candidate_tail[:len(granted_tail)] == tuple(part.lower() for part in granted_tail):
-                    return True
-                if same_base and len(candidate_tail) >= len(granted_tail) and \
                         tuple(part.lower() for part in candidate_tail[:len(granted_tail)]) == tuple(part.lower() for part in granted_tail):
                     return True
         return False
