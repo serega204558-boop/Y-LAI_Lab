@@ -203,9 +203,10 @@ def sync_grants(name: str, sid: str, wanted: dict[str, str], state_dir: Path) ->
             if dotgit not in git:
                 git[dotgit] = str(state_dir / f"{name}.git-{len(git)}-{int(time.time() * 1000)}.acl")
                 protect_git(dotgit, sid, git[dotgit], lambda: save({**want, **had}))
-    if not want and ancestors:
-        # The per-container SID is short-lived. Remove its names-only ancestor ACEs before
-        # deleting the AppContainer profile; retain the state until every removal succeeds.
+    if ancestors:
+        # Older builds briefly added per-container traversal ACEs to parent folders.
+        # Remove those legacy entries on the next sync; the stable capability SID is
+        # already managed separately by list_ancestors and the one-time setup.
         for parent in ancestors:
             if Path(parent).exists():
                 set_folder_ace(parent, sid, None)
@@ -342,34 +343,13 @@ def restore_dacl(path: str, sddl: str) -> None:
         raise SandboxError(f"SetNamedSecurityInfo({path}) failed (Windows error {result})")
 
 
-def list_ancestors(folder: str, container_sid: str | None = None,
-                   state_dir: Path | None = None, name: str | None = None) -> None:
-    """Grant list/traverse on ancestors to the app capability and, when supplied, the exact AppContainer SID.
-    Per-container ACEs are recorded before they are applied and removed by sync_grants(..., {})."""
-    if container_sid and (state_dir is None or not name):
-        raise ValueError("state_dir and container name are required for per-container ancestor grants")
-    state_file = state_dir / f"{name}.json" if state_dir is not None and name else None
-    state = {}
-    ancestors: list[str] = []
-    if state_file is not None:
-        try:
-            state = json.loads(state_file.read_text(encoding="utf-8"))
-            ancestors = list(dict.fromkeys(state.get("ancestors", [])))
-        except (OSError, ValueError, AttributeError, TypeError):
-            state = {}
-            ancestors = []
+def list_ancestors(folder: str) -> None:
+    """Grant list/traverse on ancestors to this app's stable capability SID; content remains separately granted."""
     cap = capability_sid()
     for parent in Path(folder).resolve().parents:
         if parent.parent == parent:
             break  # drive root: covered by administrator setup
         set_folder_ace(str(parent), cap, LIST_RIGHTS)
-        if container_sid and container_sid != cap:
-            key = os.path.normcase(str(parent.resolve()))
-            if key not in ancestors:
-                ancestors.append(key)
-                state["ancestors"] = ancestors
-                state_file.write_text(json.dumps(state), encoding="utf-8")  # record before changing the ACL
-            set_folder_ace(str(parent), container_sid, LIST_RIGHTS)
 
 TOOL_PROGRAMS = ("python", "py", "node", "npm", "git", "dotnet", "java", "go", "cargo", "rustc", "pwsh", "uv", "deno", "bun")
 
