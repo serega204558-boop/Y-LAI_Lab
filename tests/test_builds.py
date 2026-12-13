@@ -10,6 +10,11 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE = ROOT / "engine"
+if str(ENGINE) not in sys.path:
+    sys.path.insert(0, str(ENGINE))
+
 import builds
 import learning
 
