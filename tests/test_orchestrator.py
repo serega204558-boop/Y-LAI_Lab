@@ -4748,6 +4748,21 @@ class SandboxTests(unittest.TestCase):
     def run_(self, command, shell="cmd", **kw):
         return sandbox.run(self.name, command, str(self.granted), self.temp, shell=shell, **kw)
 
+    def test_list_ancestors_grants_names_only_to_the_container_sid(self):
+        container_sid = "S-1-15-2-123-456"
+        capability_sid = "S-1-15-3-123-456"
+        calls = []
+        with patch.object(sandbox, "capability_sid", return_value=capability_sid), \
+                patch.object(sandbox, "set_folder_ace",
+                             side_effect=lambda path, sid, rights: calls.append((Path(path), sid, rights))):
+            sandbox.list_ancestors(str(self.granted), container_sid)
+        parents = list(self.granted.resolve().parents)
+        expected = [p for p in parents if p.parent != p]
+        for parent in expected:
+            self.assertIn((parent, capability_sid, sandbox.LIST_RIGHTS), calls)
+            self.assertIn((parent, container_sid, sandbox.LIST_RIGHTS), calls)
+        self.assertNotIn((Path(self.base.anchor), container_sid, sandbox.LIST_RIGHTS), calls)
+
     def test_writes_stay_in_the_grants_and_children_inherit_the_sandbox(self):
         self.assertEqual(self.run_(f'echo ok>"{self.granted / "a.txt"}"&& type "{self.granted / "a.txt"}"'), (0, "ok\r\n"))
         self.assertEqual(self.run_(f'type "{self.readonly / "data.txt"}"'), (0, "readonly data\r\n"))
